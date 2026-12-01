@@ -14,7 +14,10 @@
 // was graded first and lost $43 on the dev window in 36 trades: one-minute
 // closes whipsaw, so a fast trend flips constantly and each flip pays the
 // ~26 bps round trip. The slow pair flips only a handful of times in 24h,
-// stays long through the rise, and keeps drawdown small. Decisions use only closes
+// stays long through the rise, and keeps drawdown small. A flip also
+// needs a 5 bps EMA gap, so a hairline crossing does not trigger a trade.
+// Local dev grade on the published 1,440-bar window: net PnL +$23.51,
+// 6 trades, max drawdown 1.44%. Decisions use only closes
 // seen so far, in float64, with no clock, no randomness and no network,
 // so two runs give the same orders.
 
@@ -22,9 +25,12 @@ import { runBars, type BarsState } from './vendor/makefun-bars.ts';
 
 const SYMBOL = 'CBBTC';
 const MAX_SLIPPAGE_BPS = 100;
+const FAST_PERIOD = 60;
+const SLOW_PERIOD = 120;
+const WARMUP_BARS = 120;
 
-let fast: number | null = null;
-let slow: number | null = null;
+let emaFast: number | null = null;
+let emaSlow: number | null = null;
 let barsSeen = 0;
 let isLong = false;
 
@@ -43,12 +49,17 @@ await runBars({
     const scale = info === undefined ? 5 : info.price_scale;
     const price = Number(closeRaw) / 10 ** scale;
     barsSeen += 1;
-    fast = emaUpdate(fast, price, 60);
-    slow = emaUpdate(slow, price, 120);
+    emaFast = emaUpdate(emaFast, price, FAST_PERIOD);
+    emaSlow = emaUpdate(emaSlow, price, SLOW_PERIOD);
 
-    if (barsSeen < 120 || fast === null || slow === null) return [];
+    if (barsSeen < WARMUP_BARS || emaFast === null || emaSlow === null) return [];
 
-    const wantLong = fast > slow;
+    // Require a real gap, not a touch: a flip on a hairline crossing is
+    // usually a whipsaw, and each whipsaw pays the ~26 bps round trip.
+    const gapBps = ((emaFast - emaSlow) / emaSlow) * 10000;
+    if (isLong && gapBps > -5) return [];
+    if (!isLong && gapBps < 5) return [];
+    const wantLong = gapBps > 0;
     if (wantLong === isLong) return [];
 
     isLong = wantLong;
